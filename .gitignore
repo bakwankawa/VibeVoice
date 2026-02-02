@@ -176,3 +176,6 @@ tags
 exp
 .gradio/
 experimental_voices
+
+.cursor
+!.cursor/project_architecture.md

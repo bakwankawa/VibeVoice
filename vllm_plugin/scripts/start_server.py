@@ -114,7 +114,7 @@ Examples:
     python3 start_server.py
 
     # Use custom port
-    python3 start_server.py --port 8080
+    python3 start_server.py --port 5000
 
     # Skip dependency installation (if already installed)
     python3 start_server.py --skip-deps

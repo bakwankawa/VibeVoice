@@ -180,6 +180,46 @@ https://github.com/user-attachments/assets/0901d274-f6ae-46ef-a0fd-3c4fba4f76dc
 
 <br>
 
+### 4. Streaming LLM + TTS demo (`streaming-app`)
+
+A **FastAPI + WebSocket** app that streams an LLM response (Azure OpenAI) in **Bahasa Indonesia** and synthesizes speech with **VibeVoice-Streaming** in real time. Users type a message in the browser; text and audio stream back with optional playback speed control and a Stop button.
+
+**Project overview**
+- For developers/operators who want to run a local demo of LLM + streaming TTS (Indonesian).
+- Backend: WebSocket session, producer thread (LLM stream → sentence-sized chunks), TTS worker thread (VibeVoice), audio sent as base64.
+
+**Prerequisites**
+- **Docker and Docker Compose** (for containerized run), or **Python 3.11+** and this repo installed (`pip install -e .`) for local run.
+- **Azure OpenAI** endpoint and API key (for LLM).
+- **VibeVoice-Streaming** model and voice presets (e.g. `demo/voices/streaming_model`).
+
+**Environment setup**
+- Copy `streaming-app/.env.example` to `streaming-app/.env`.
+- Set at least: `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENT`. Optionally set `VOICES_DIR` (path to voice presets; default uses repo-relative path).
+- Do not commit `.env`; it is listed in `.gitignore`.
+
+**How to run the application (local)**
+1. From repo root: `pip install -e .` then `pip install -r streaming-app/requirements.txt`.
+2. Create and fill `streaming-app/.env` as above.
+3. Run: `cd streaming-app && PYTHONPATH=.. uvicorn src.main:app --host 0.0.0.0 --port 5000`.
+4. Open http://localhost:5000. Success: page loads; sending a message streams text and audio.
+
+**How to run the application (Docker)**
+1. Create and fill `streaming-app/.env` as above.
+2. From repo root: `docker compose -f streaming-app/docker-compose.yml up --build`.
+3. Open http://localhost:5000 (or the port set by `APP_PORT` in `.env`). Success: same as local.
+
+**Configuration and runtime behavior**
+- `APP_PORT`: HTTP port (default 5000).
+- `VOICES_DIR`: Directory containing `.pt` voice presets; optional.
+- Playback speed (0.9x–1.3x) and Stop are controlled in the browser UI.
+
+**Common changes introduced by this addition**
+- New directory `streaming-app/` with FastAPI app, WebSocket handler, LLM and TTS adapters, and static frontend.
+- Streaming inference fix in `vibevoice/modular/modeling_vibevoice_streaming_inference.py` (attention mask / KV length) so streaming TTS runs correctly.
+
+<br>
+
 ## Contributing
 
 Please see [CONTRIBUTING.md](CONTRIBUTING.md) for detailed contribution guidelines.

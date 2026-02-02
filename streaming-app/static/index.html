@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Streaming LLM + TTS (Bahasa Indonesia)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.25rem; margin-bottom: 1rem; }
+    #response { white-space: pre-wrap; min-height: 4rem; padding: 0.75rem; border: 1px solid #ccc; border-radius: 6px; margin: 1rem 0; background: #f9f9f9; }
+    #inputRow { display: flex; gap: 0.5rem; margin-top: 1rem; }
+    #message { flex: 1; padding: 0.5rem; border: 1px solid #ccc; border-radius: 6px; }
+    button { padding: 0.5rem 1rem; border-radius: 6px; border: 1px solid #333; background: #333; color: #fff; cursor: pointer; }
+    button:hover { background: #555; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    #stopBtn { background: #c00; border-color: #c00; }
+    #stopBtn:hover:not(:disabled) { background: #e00; }
+    .status { font-size: 0.875rem; color: #666; margin-top: 0.5rem; }
+    .error { color: #c00; }
+  </style>
+</head>
+<body>
+  <h1>Streaming LLM + TTS (Bahasa Indonesia)</h1>
+  <p>Type a question; response streams as text and Indonesian TTS. Audio plays in the browser.</p>
+  <div id="response" aria-live="polite"></div>
+  <div id="speedRow" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem;">
+    <label for="speedSelect">Kecepatan bicara</label>
+    <select id="speedSelect">
+      <option value="0.9">0.9x</option>
+      <option value="1.0">1.0x</option>
+      <option value="1.1">1.1x</option>
+      <option value="1.2" selected>1.2x</option>
+      <option value="1.25">1.25x</option>
+      <option value="1.3">1.3x</option>
+    </select>
+  </div>
+  <div id="inputRow">
+    <input type="text" id="message" placeholder="Ketik pertanyaan..." autocomplete="off" />
+    <button type="button" id="sendBtn">Send</button>
+    <button type="button" id="stopBtn" disabled>Stop</button>
+  </div>
+  <div class="status" id="status"></div>
+
+  <script>
+    (function () {
+      const responseEl = document.getElementById('response');
+      const messageEl = document.getElementById('message');
+      const sendBtn = document.getElementById('sendBtn');
+      const stopBtn = document.getElementById('stopBtn');
+      const statusEl = document.getElementById('status');
+      const speedSelect = document.getElementById('speedSelect');
+
+      const BUFFER_CHUNKS = 2;
+
+      let ws = null;
+      let audioContext = null;
+      let nextStartTime = 0;
+      let audioChunkQueue = [];
+      let playbackStarted = false;
+      let playbackSpeed = 1.2;
+
+      function setStatus(text, isError) {
+        statusEl.textContent = text;
+        statusEl.className = 'status' + (isError ? ' error' : '');
+      }
+
+      function decodeAudioChunk(base64Data) {
+        const binary = atob(base64Data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const arrayBuffer = new ArrayBuffer(bytes.length);
+        new Uint8Array(arrayBuffer).set(bytes);
+        return new Float32Array(arrayBuffer);
+      }
+
+      function scheduleChunk(float32, sampleRate) {
+        if (!audioContext) {
+          audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: sampleRate });
+        }
+        if (audioContext.sampleRate !== sampleRate) {
+          audioContext.close();
+          audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: sampleRate });
+        }
+        const buffer = audioContext.createBuffer(1, float32.length, sampleRate);
+        buffer.copyToChannel(float32, 0);
+        const source = audioContext.createBufferSource();
+        source.buffer = buffer;
+        source.playbackRate.value = playbackSpeed;
+        source.connect(audioContext.destination);
+        source.start(nextStartTime);
+        nextStartTime += buffer.duration / playbackSpeed;
+      }
+
+      function startPlayback() {
+        if (audioChunkQueue.length === 0) return;
+        playbackStarted = true;
+        const first = audioChunkQueue[0];
+        if (!audioContext) {
+          audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: first.sampleRate });
+        }
+        if (audioContext.sampleRate !== first.sampleRate) {
+          audioContext.close();
+          audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: first.sampleRate });
+        }
+        nextStartTime = audioContext.currentTime;
+        for (let i = 0; i < audioChunkQueue.length; i++) {
+          scheduleChunk(audioChunkQueue[i].float32, audioChunkQueue[i].sampleRate);
+        }
+        audioChunkQueue = [];
+      }
+
+      function enqueueAudioChunk(base64Data, sampleRate) {
+        const float32 = decodeAudioChunk(base64Data);
+        if (playbackStarted) {
+          scheduleChunk(float32, sampleRate);
+          return;
+        }
+        audioChunkQueue.push({ float32: float32, sampleRate: sampleRate });
+        if (audioChunkQueue.length >= BUFFER_CHUNKS) {
+          startPlayback();
+        }
+      }
+
+      function flushAudioQueue() {
+        if (!playbackStarted && audioChunkQueue.length > 0) {
+          startPlayback();
+        }
+      }
+
+      function connectAndSend(userMessage) {
+        const wsScheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = wsScheme + '//' + location.host + '/ws';
+        ws = new WebSocket(wsUrl);
+
+        responseEl.textContent = '';
+        setStatus('Connecting...');
+        sendBtn.disabled = true;
+        stopBtn.disabled = false;
+        audioChunkQueue = [];
+        playbackStarted = false;
+        nextStartTime = 0;
+
+        ws.onopen = function () {
+          setStatus('Streaming...');
+          ws.send(JSON.stringify({ type: 'message', content: userMessage }));
+        };
+
+        ws.onmessage = function (event) {
+          let msg;
+          try {
+            msg = JSON.parse(event.data);
+          } catch (_) {
+            return;
+          }
+          switch (msg.type) {
+            case 'text':
+              responseEl.textContent += msg.content || '';
+              break;
+            case 'audio':
+              if (msg.data && msg.sample_rate) enqueueAudioChunk(msg.data, msg.sample_rate);
+              break;
+            case 'done':
+              flushAudioQueue();
+              setStatus('Done.');
+              sendBtn.disabled = false;
+              stopBtn.disabled = true;
+              ws.close();
+              ws = null;
+              break;
+            case 'error':
+              setStatus('Error: ' + (msg.message || 'Unknown'), true);
+              responseEl.textContent += '\n[Error: ' + (msg.message || 'Unknown') + ']';
+              sendBtn.disabled = false;
+              stopBtn.disabled = true;
+              ws.close();
+              ws = null;
+              break;
+            default:
+              break;
+          }
+        };
+
+        ws.onerror = function () {
+          setStatus('WebSocket error.', true);
+          sendBtn.disabled = false;
+          stopBtn.disabled = true;
+        };
+
+        ws.onclose = function () {
+          if (sendBtn.disabled) setStatus('Connection closed.');
+          stopBtn.disabled = true;
+        };
+      }
+
+      stopBtn.addEventListener('click', function () {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify({ type: 'stop' }));
+        setStatus('Stopping...');
+        stopBtn.disabled = true;
+        if (audioContext) {
+          audioContext.close();
+          audioContext = null;
+        }
+        audioChunkQueue = [];
+        nextStartTime = 0;
+      });
+
+      sendBtn.addEventListener('click', function () {
+        const text = (messageEl.value || '').trim();
+        if (!text) return;
+        connectAndSend(text);
+      });
+
+      messageEl.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') sendBtn.click();
+      });
+
+      speedSelect.addEventListener('change', function () {
+        playbackSpeed = parseFloat(speedSelect.value, 10);
+      });
+    })();
+  </script>
+</body>
+</html>

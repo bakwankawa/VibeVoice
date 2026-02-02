@@ -1,0 +1,12 @@
+.git
+.env
+*.pyc
+__pycache__
+.venv
+venv
+*.md
+.gitignore
+.cursor
+Figures
+finetuning-asr
+*.ipynb
